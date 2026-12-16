@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "kel.scratchpad-keeper",
+  "name": "Scratchpad Keeper",
+  "version": "1.0.0",
+  "author": "kel",
+  "description": "Manage left and right tiling scratchpads with saved apps and customizable shortcuts",
+  "kinds": ["bar-widget"],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Scratchpad Keeper",
+    "description": "Manage scratchpads, save apps, and customize move and toggle shortcuts",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
