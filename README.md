@@ -32,7 +32,8 @@ Runtime dependencies:
 | --- | --- |
 | Omarchy and Quickshell | Bar widget, keyboard panel, theme, notifications, and shell IPC |
 | Hyprland / `hyprctl` | Special workspaces, window management, and keyboard configuration |
-| Python 3 and `libxkbcommon` | Shortcut parsing, keyboard-layout conflict checks, backups, and atomic writes |
+| Python 3 and `libxkbcommon` | Read-only shortcut parsing and keyboard-layout conflict checks |
+| `wl-copy` (`wl-clipboard`) | Copy generated shortcut configuration |
 | Bash and coreutils | Prepare the plugin's data directory |
 | UWSM / `uwsm-app`, `gtk-launch` | Launch saved desktop applications |
 | `xdg-open` and a browser | Open GitHub feedback drafts |
@@ -47,12 +48,19 @@ omarchy plugin add https://github.com/kelmankenberg/Scratchpad-Keeper.git --enab
 omarchy bar put kel.scratchpad-keeper --section right
 ```
 
-Enabling the plugin installs the four default shortcuts below on first use,
-only if they are available. This adds a managed block to
-`~/.config/hypr/bindings.lua`, creates a backup, and reloads Hyprland.
-Existing bindings are never replaced. If defaults conflict, open Settings
-and choose available combinations. Plugin updates preserve existing
-Scratchpad Keeper shortcut settings.
+The plugin **never writes, replaces, backs up, or rolls back your Hyprland
+keybinding files**. Enabling it does not install shortcuts automatically.
+In Settings, choose **Use defaults** and **Generate configuration**, then
+copy the generated block into `~/.config/hypr/bindings.lua` using your editor.
+Replace only an existing Scratchpad Keeper block, or add one if absent.
+Preserve unrelated edits and any symlink or configuration-management workflow.
+Save your edits, then run `hyprctl reload` and `hyprctl configerrors`.
+
+Existing shortcut blocks from version 1.0.0 keep working without migration.
+If recommended shortcuts conflict, choose other combinations. Settings reads
+the existing block (through symlinks without changing them) and validates
+against active keyboard layouts. Drafts are not applied automatically, and
+should be regenerated if your configuration changes before you apply them.
 
 If a plugin-code update does not appear after reloading plugins, run
 `omarchy restart shell`.
@@ -107,8 +115,11 @@ If `XDG_DATA_HOME` is unset, the location is
 
 Use the gear icon to configure all four side-scratchpad shortcuts. Click a
 control and press a modifier plus a key. Escape cancels recording; Clear
-disables that action. **Use defaults** fills the recommended combinations;
-**Save shortcuts** checks for conflicts and applies them.
+removes that action from the draft. Existing bindings remain active until
+you edit your configuration. **Use defaults** fills the recommended
+combinations; **Generate configuration** checks for conflicts and prepares
+a selectable block. **Copy configuration** copies it to your clipboard.
+Apply it yourself in your editor as described above.
 
 The Help icon explains usage, shortcuts, saved apps, tiling, and persistence.
 Settings is scrollable and includes **Report a bug** and **Request a feature**.
@@ -127,14 +138,17 @@ enabling one.
 omarchy plugin update kel.scratchpad-keeper
 ```
 
-Before removing the plugin, disable its managed shortcuts:
+Before removing the plugin, delete only its marked shortcut block from your
+Hyprland configuration using your editor, preserving unrelated settings.
+Then reload Hyprland and remove the plugin:
 
 ```sh
-python3 ~/.config/omarchy/plugins/kel.scratchpad-keeper/shortcuts.py save "" "" "" ""
+hyprctl reload
+hyprctl configerrors
 omarchy plugin remove kel.scratchpad-keeper
 ```
 
-Removing the plugin does not delete saved-app data or shortcut backups.
+Removing the plugin does not delete saved-app data or backups from older versions.
 Existing windows remain managed by Hyprland. These commands do not alter
 Omarchy's Center scratchpad shortcuts.
 

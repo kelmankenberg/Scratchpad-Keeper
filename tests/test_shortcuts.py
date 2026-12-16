@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -60,50 +61,51 @@ class ShortcutTests(unittest.TestCase):
                 "left": "SUPER + SHIFT + L", "moveLeft": "SUPER + SHIFT + CODE:46",
             }, [], {}, symbols)
 
-    def test_defaults_apply_once_and_preserve_existing_settings(self):
+    def test_defaults_generate_without_changing_existing_settings(self):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / "hypr"
             config.mkdir()
             path = config / "bindings.lua"
             original = "-- personal settings\n"
             path.write_text(original)
-            responses = {"devices": "{}", "binds": "[]", "reload": "ok", "configerrors": ""}
+            responses = {"devices": "{}", "binds": "[]", "configerrors": ""}
             with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": directory}), \
                  mock.patch.object(sys, "argv", ["shortcuts.py", "defaults"]), \
                  mock.patch.object(shortcuts, "keyboard_map", return_value={46: {"L"}, 27: {"R"}}), \
-                 mock.patch.object(shortcuts, "run_hyprctl", side_effect=lambda *args: responses[args[0]]) as hyprctl, \
-                 contextlib.redirect_stdout(io.StringIO()):
+                 mock.patch.object(shortcuts, "run_hyprctl", side_effect=lambda *args: responses[args[0]]), \
+                 contextlib.redirect_stdout(io.StringIO()) as output:
                 shortcuts.main()
-                installed = path.read_text()
-                self.assertEqual(shortcuts.read_shortcuts(installed), {
+                result = json.loads(output.getvalue())
+                self.assertFalse(result["applied"])
+                self.assertEqual(shortcuts.read_shortcuts(result["configuration"]), {
                     key: shortcuts.parse_shortcut(value)[0] for key, value in shortcuts.DEFAULT_SHORTCUTS.items()
                 })
-                hyprctl.reset_mock()
-                shortcuts.main()
-                hyprctl.assert_not_called()
-                self.assertEqual(path.read_text(), installed)
+                self.assertEqual(path.read_text(), original)
+                self.assertEqual(list(config.iterdir()), [path])
 
     def test_legacy_two_argument_save_preserves_move_shortcuts(self):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / "hypr"
             config.mkdir()
             path = config / "bindings.lua"
-            path.write_text(shortcuts.render_block({
+            original = shortcuts.render_block({
                 "left": "", "right": "",
                 "moveLeft": "SUPER + SHIFT + ALT + L",
                 "moveRight": "SUPER + SHIFT + ALT + R",
-            }))
-            responses = {"devices": "{}", "binds": "[]", "reload": "ok", "configerrors": ""}
+            })
+            path.write_text(original)
+            responses = {"devices": "{}", "binds": "[]", "configerrors": ""}
             with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": directory}), \
                  mock.patch.object(sys, "argv", ["shortcuts.py", "save", "SUPER + F10", ""]), \
                  mock.patch.object(shortcuts, "keyboard_map", return_value={76: {"F10"}, 46: {"L"}, 27: {"R"}}), \
                  mock.patch.object(shortcuts, "run_hyprctl", side_effect=lambda *args: responses[args[0]]), \
-                 contextlib.redirect_stdout(io.StringIO()):
+                 contextlib.redirect_stdout(io.StringIO()) as output:
                 shortcuts.main()
-            saved = shortcuts.read_shortcuts(path.read_text())
+            saved = shortcuts.read_shortcuts(json.loads(output.getvalue())["configuration"])
             self.assertEqual(saved["left"], "SUPER + F10")
             self.assertEqual(saved["moveLeft"], "SHIFT + ALT + SUPER + L")
             self.assertEqual(saved["moveRight"], "SHIFT + ALT + SUPER + R")
+            self.assertEqual(path.read_text(), original)
 
     def test_default_conflicts_never_change_bindings(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -177,50 +179,104 @@ class ShortcutTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "edited"):
             shortcuts.read_shortcuts(content)
 
-    def test_saves_and_reloads_only_the_managed_block(self):
+    def test_generates_configuration_without_writing_or_reloading(self):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / "hypr"
             config.mkdir()
             path = config / "bindings.lua"
             original = "-- personal settings\no.bind(\"SUPER + A\", \"App\", \"app\")\n"
             path.write_text(original)
-            responses = {"devices": "{}", "binds": "[]", "reload": "ok", "configerrors": ""}
+            responses = {"devices": "{}", "binds": "[]", "configerrors": ""}
             with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": directory}), \
-                 mock.patch.object(sys, "argv", ["shortcuts.py", "save", "SHIFT + CTRL + ALT + SUPER + CODE:114", "SHIFT + ALT + CODE:27"]), \
+                 mock.patch.object(sys, "argv", ["shortcuts.py", "generate", "SHIFT + CTRL + ALT + SUPER + CODE:114", "SHIFT + ALT + CODE:27"]), \
                  mock.patch.object(shortcuts, "keyboard_map", return_value={114: {"RIGHT"}, 27: {"R"}}), \
                  mock.patch.object(shortcuts, "run_hyprctl", side_effect=lambda *args: responses[args[0]]), \
-                 contextlib.redirect_stdout(io.StringIO()):
+                 contextlib.redirect_stdout(io.StringIO()) as output:
                 shortcuts.main()
-            result = path.read_text()
-            self.assertTrue(result.startswith(original))
+            result = json.loads(output.getvalue())["configuration"]
             self.assertIn('"SHIFT + CTRL + ALT + SUPER + code:114"', result)
             self.assertIn('"SHIFT + ALT + code:27"', result)
             self.assertEqual(shortcuts.read_shortcuts(result), {
                 "left": "SHIFT + CTRL + ALT + SUPER + CODE:114", "right": "SHIFT + ALT + CODE:27",
                 "moveLeft": "", "moveRight": "",
             })
-            backups = list(config.glob("bindings.lua.scratchpad-keeper.*.bak"))
-            self.assertEqual(len(backups), 1)
-            self.assertEqual(backups[0].read_text(), original)
+            self.assertEqual(path.read_text(), original)
+            self.assertEqual(list(config.iterdir()), [path])
 
-    def test_invalid_reload_restores_original(self):
+    def test_config_errors_leave_files_unchanged(self):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / "hypr"
             config.mkdir()
             path = config / "bindings.lua"
             original = "-- personal settings\n"
             path.write_text(original)
-            errors = iter(["", "invalid configuration"])
             def hyprctl(*args):
-                return next(errors) if args[0] == "configerrors" else {"devices": "{}", "binds": "[]", "reload": "ok"}[args[0]]
+                return "invalid configuration" if args[0] == "configerrors" else {"devices": "{}", "binds": "[]"}[args[0]]
             with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": directory}), \
                  mock.patch.object(sys, "argv", ["shortcuts.py", "save", "SUPER + F10", ""]), \
                  mock.patch.object(shortcuts, "keyboard_map", return_value={76: {"F10"}}), \
                  mock.patch.object(shortcuts, "run_hyprctl", side_effect=hyprctl), \
                  contextlib.redirect_stdout(io.StringIO()), \
-                 self.assertRaisesRegex(ValueError, "restored"):
+                 self.assertRaisesRegex(ValueError, "configuration errors"):
                 shortcuts.main()
             self.assertEqual(path.read_text(), original)
+
+    def test_all_helper_modes_preserve_managed_symlinks_and_targets(self):
+        for operation in ("read", "check", "generate", "save", "defaults"):
+            with self.subTest(operation=operation), tempfile.TemporaryDirectory() as directory:
+                config = Path(directory) / "hypr"
+                config.mkdir()
+                target = Path(directory) / "managed-bindings.lua"
+                target.write_text("-- managed config\n")
+                path = config / "bindings.lua"
+                path.symlink_to(target)
+                inode = target.stat().st_ino
+                mtime = target.stat().st_mtime_ns
+                args = [] if operation in ("read", "defaults") else ["SUPER + SHIFT + L", "SUPER + SHIFT + R"]
+                responses = {"devices": "{}", "binds": "[]", "configerrors": ""}
+                with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": directory}), \
+                     mock.patch.object(sys, "argv", ["shortcuts.py", operation, *args]), \
+                     mock.patch.object(shortcuts, "keyboard_map", return_value={46: {"L"}, 27: {"R"}}), \
+                     mock.patch.object(shortcuts, "run_hyprctl", side_effect=lambda *args: responses[args[0]]), \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    shortcuts.main()
+                self.assertTrue(path.is_symlink())
+                self.assertEqual(path.readlink(), target)
+                self.assertEqual(target.read_text(), "-- managed config\n")
+                self.assertEqual(target.stat().st_ino, inode)
+                self.assertEqual(target.stat().st_mtime_ns, mtime)
+                self.assertEqual(list(config.iterdir()), [path])
+
+    def test_concurrent_edits_are_never_overwritten_on_success_or_failure(self):
+        for operation in ("check", "generate", "save", "defaults"):
+            for failure in (False, True):
+                with self.subTest(operation=operation, failure=failure), tempfile.TemporaryDirectory() as directory:
+                    config = Path(directory) / "hypr"
+                    config.mkdir()
+                    target = Path(directory) / "managed-bindings.lua"
+                    target.write_text("-- original\n")
+                    path = config / "bindings.lua"
+                    path.symlink_to(target)
+                    edited = '-- original\no.bind("SUPER + A", "My new action", "app")\n'
+                    def hyprctl(*args):
+                        if args[0] == "binds":
+                            target.write_text(edited)
+                            if failure:
+                                raise subprocess.TimeoutExpired("hyprctl", 10)
+                            return "[]"
+                        return {"devices": "{}", "configerrors": ""}[args[0]]
+                    args = [] if operation == "defaults" else ["SUPER + SHIFT + L", "SUPER + SHIFT + R"]
+                    exception = subprocess.TimeoutExpired if failure else ValueError
+                    with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": directory}), \
+                         mock.patch.object(sys, "argv", ["shortcuts.py", operation, *args]), \
+                         mock.patch.object(shortcuts, "keyboard_map", return_value={46: {"L"}, 27: {"R"}}), \
+                         mock.patch.object(shortcuts, "run_hyprctl", side_effect=hyprctl), \
+                         contextlib.redirect_stdout(io.StringIO()), \
+                         self.assertRaises(exception):
+                        shortcuts.main()
+                    self.assertTrue(path.is_symlink())
+                    self.assertEqual(target.read_text(), edited)
+                    self.assertEqual(list(config.iterdir()), [path])
 
 
 if __name__ == "__main__":

@@ -91,6 +91,13 @@ ShellRoot {
                   !== root.widget.shortcutDefaults.moveRight.split(" + ").sort().join("+"))
               root.failure = "Move shortcut defaults were not applied to settings"
             else {
+              root.widget.runShortcutHelper("generate")
+              root.settingsCheck = 3
+            }
+          } else if (root.settingsCheck === 3 && root.widget.generatedShortcutBlock) {
+            if (root.widget.generatedShortcutBlock.indexOf("BEGIN scratchpad-keeper shortcuts") === -1)
+              root.failure = "Shortcut configuration was not generated"
+            else {
               console.log("STORAGE_PASS")
               Qt.quit()
             }

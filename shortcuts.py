@@ -1,17 +1,13 @@
 #!/usr/bin/env python3
-"""Safely manage this plugin's Hyprland keybindings."""
+"""Read and validate shortcuts; generate user-managed Hyprland configuration."""
 
 import json
 import ctypes
 import ctypes.util
-import fcntl
 import os
 import re
-import shutil
 import subprocess
 import sys
-import tempfile
-import time
 from pathlib import Path
 
 BEGIN = "-- BEGIN scratchpad-keeper shortcuts"
@@ -241,20 +237,6 @@ def render_block(shortcuts):
     return "\n".join(lines)
 
 
-def atomic_write(path, content):
-    fd, temporary = tempfile.mkstemp(prefix=".scratchpad-keeper-", dir=path.parent)
-    try:
-        os.fchmod(fd, path.stat().st_mode & 0o777)
-        with os.fdopen(fd, "w", encoding="utf-8") as file:
-            file.write(content)
-            file.flush()
-            os.fsync(file.fileno())
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
-
-
 def run_hyprctl(*args):
     return subprocess.run(["hyprctl", *args], text=True, capture_output=True, check=True, timeout=10).stdout
 
@@ -265,44 +247,29 @@ def main():
         config = str(Path.home() / ".config")
     path = Path(config) / "hypr" / "bindings.lua"
     operation = sys.argv[1] if len(sys.argv) > 1 else ""
+    original = path.read_text(encoding="utf-8")
+    previous = read_shortcuts(original)
     if operation == "read" and len(sys.argv) == 2:
-        previous = read_shortcuts(path.read_text(encoding="utf-8"))
+        values = previous if BEGIN in original else DEFAULT_SHORTCUTS
         symbols = keyboard_map(json.loads(run_hyprctl("devices", "-j")))
-        print(json.dumps({**previous, "defaults": DEFAULT_SHORTCUTS,
-                          **{side + "Display": display_shortcut(value, symbols) for side, value in previous.items()}}))
+        print(json.dumps({**values, "defaults": DEFAULT_SHORTCUTS,
+                          **{side + "Display": display_shortcut(value, symbols) for side, value in values.items()}}))
         return
     if operation == "defaults" and len(sys.argv) == 2:
-        with (path.parent / ".scratchpad-keeper.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            original = path.read_text(encoding="utf-8")
-            get_block(original)
-            if BEGIN in original:
-                print(json.dumps({"installed": False}))
-                return
-            apply_shortcuts(path, original, DEFAULT_SHORTCUTS, True)
+        generate_shortcuts(path, original, DEFAULT_SHORTCUTS, True)
         return
-    if len(sys.argv) not in (4, 6) or operation not in ("check", "save"):
-        raise ValueError("Expected read, defaults, check, or save with shortcut values.")
-    if operation == "save":
-        with (path.parent / ".scratchpad-keeper.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            original = path.read_text(encoding="utf-8")
-            previous = read_shortcuts(original)
-            values = list(sys.argv[2:]) + [previous["moveLeft"], previous["moveRight"]]
-            apply_shortcuts(path, original, dict(zip(DESCRIPTIONS, values)), True)
-    else:
-        original = path.read_text(encoding="utf-8")
-        previous = read_shortcuts(original)
-        values = list(sys.argv[2:]) + [previous["moveLeft"], previous["moveRight"]]
-        apply_shortcuts(path, original, dict(zip(DESCRIPTIONS, values)), False)
+    if len(sys.argv) not in (4, 6) or operation not in ("check", "generate", "save"):
+        raise ValueError("Expected read, defaults, check, or generate with shortcut values.")
+    values = list(sys.argv[2:]) + [previous["moveLeft"], previous["moveRight"]]
+    generate_shortcuts(path, original, dict(zip(DESCRIPTIONS, values)), operation != "check")
 
 
-def apply_shortcuts(path, original, shortcuts, save):
+def generate_shortcuts(path, original, shortcuts, generate):
     previous = read_shortcuts(original)
     symbols = keyboard_map(json.loads(run_hyprctl("devices", "-j")))
     existing_errors = run_hyprctl("configerrors").strip()
     if existing_errors:
-        raise ValueError(f"Fix the existing Hyprland configuration errors before saving: {existing_errors}")
+        raise ValueError(f"Fix the existing Hyprland configuration errors before generating shortcuts: {existing_errors}")
     bindings = json.loads(run_hyprctl("binds", "-j"))
     result = {side: parse_shortcut(value)[0] for side, value in shortcuts.items()}
     result.update({side + "Display": display_shortcut(value, symbols) for side, value in shortcuts.items()})
@@ -312,26 +279,11 @@ def apply_shortcuts(path, original, shortcuts, save):
         result["error"] = str(error)
         print(json.dumps(result))
         sys.exit(1)
-    if not save:
-        print(json.dumps(result))
-        return
-    _, rest = get_block(original)
-    updated = rest.rstrip() + "\n\n" + render_block(shortcuts) + "\n"
     if path.read_text(encoding="utf-8") != original:
-        raise ValueError("Keybindings changed while saving. Reopen settings and try again.")
-    backup = path.with_name(f"{path.name}.scratchpad-keeper.{time.time_ns()}.bak")
-    shutil.copy2(path, backup)
-    atomic_write(path, updated)
-    try:
-        run_hyprctl("reload")
-        errors = run_hyprctl("configerrors").strip()
-        if errors:
-            raise ValueError(errors)
-    except (ValueError, subprocess.SubprocessError) as error:
-        if path.read_text(encoding="utf-8") == updated:
-            atomic_write(path, original)
-            run_hyprctl("reload")
-        raise ValueError(f"Could not apply shortcuts; restored the previous configuration: {error}") from error
+        raise ValueError("Keybindings changed during validation. Reopen settings and try again.")
+    if generate:
+        result["configuration"] = render_block(shortcuts)
+        result["applied"] = False
     print(json.dumps(result))
 
 

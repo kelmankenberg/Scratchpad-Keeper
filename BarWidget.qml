@@ -66,7 +66,7 @@ BarWidget {
   property string moveRightShortcutDisplay: ""
   property var shortcutDefaults: ({})
   property bool shortcutsValid: false
-  property bool defaultsStarted: false
+  property string generatedShortcutBlock: ""
   property var monitorSnapshot: []
   property var monitorRequests: []
   property bool monitorRequestActive: false
@@ -75,15 +75,6 @@ BarWidget {
 
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
-
-  Component.onCompleted: startDefaultShortcuts()
-  onBarChanged: Qt.callLater(startDefaultShortcuts)
-
-  function startDefaultShortcuts() {
-    if (!bar || moduleName !== "kel.scratchpad-keeper" || defaultsStarted) return
-    defaultsStarted = true
-    defaultShortcutProcess.running = true
-  }
 
   function open() {
     if (!storeReady) return
@@ -514,6 +505,7 @@ BarWidget {
     shortcutOperation = operation
     shortcutStatus = ""
     shortcutsValid = false
+    generatedShortcutBlock = ""
     var script = decodeURIComponent(String(Qt.resolvedUrl("shortcuts.py")).replace(/^file:\/\//, ""))
     shortcutProcess.command = operation === "read"
       ? ["python3", script, "read"]
@@ -625,20 +617,6 @@ BarWidget {
   }
 
   Process {
-    id: defaultShortcutProcess
-    command: ["python3", decodeURIComponent(String(Qt.resolvedUrl("shortcuts.py")).replace(/^file:\/\//, "")), "defaults"]
-    stdout: StdioCollector { id: defaultShortcutOutput; waitForEnd: true }
-    stderr: StdioCollector { id: defaultShortcutError; waitForEnd: true }
-    onExited: function(exitCode) {
-      if (exitCode !== 0) {
-        console.warn("scratchpad-keeper: could not install default shortcuts",
-                     defaultShortcutOutput.text, defaultShortcutError.text)
-        root.notify(strings.t("shortcutDefaultsError"))
-      }
-    }
-  }
-
-  Process {
     id: shortcutProcess
     stdout: StdioCollector { id: shortcutOutput; waitForEnd: true }
     stderr: StdioCollector { id: shortcutError; waitForEnd: true }
@@ -659,8 +637,9 @@ BarWidget {
           Qt.callLater(function() { root.runShortcutHelper("check") })
         } else {
           root.shortcutsValid = true
-          root.shortcutStatus = root.shortcutOperation === "save"
-            ? strings.t("shortcutsSaved") : strings.t("shortcutsAvailable")
+          root.generatedShortcutBlock = result.configuration || ""
+          root.shortcutStatus = root.shortcutOperation === "generate"
+            ? strings.t("shortcutsGenerated") : strings.t("shortcutsAvailable")
         }
       } catch (error) {
         root.shortcutStatus = strings.t("shortcutError")
@@ -1045,10 +1024,10 @@ BarWidget {
           onClicked: root.useShortcutDefaults()
         }
         Button {
-          text: strings.t("saveShortcuts")
+          text: strings.t("generateShortcuts")
           enabled: !shortcutProcess.running && root.captureSide === "" && root.shortcutsValid
           focusable: true
-          onClicked: root.runShortcutHelper("save")
+          onClicked: root.runShortcutHelper("generate")
         }
         Text {
           width: parent.width
@@ -1059,6 +1038,35 @@ BarWidget {
           font.family: Style.font.family
           font.pixelSize: Style.font.body
           wrapMode: Text.WordWrap
+        }
+        Text {
+          width: parent.width
+          visible: root.generatedShortcutBlock !== ""
+          textFormat: Text.PlainText
+          text: strings.t("generatedShortcutHint")
+          color: Commons.Color.popups.text
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+          wrapMode: Text.WordWrap
+        }
+        TextEdit {
+          width: parent.width
+          height: visible ? contentHeight : 0
+          visible: root.generatedShortcutBlock !== ""
+          textFormat: TextEdit.PlainText
+          text: root.generatedShortcutBlock
+          readOnly: true
+          selectByMouse: true
+          wrapMode: TextEdit.Wrap
+          color: Commons.Color.popups.text
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+        }
+        Button {
+          visible: root.generatedShortcutBlock !== ""
+          text: strings.t("copyShortcuts")
+          focusable: true
+          onClicked: Quickshell.execDetached(["wl-copy", "--", root.generatedShortcutBlock])
         }
         Rectangle {
           width: parent.width

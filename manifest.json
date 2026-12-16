@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "kel.scratchpad-keeper",
   "name": "Scratchpad Keeper",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "kel",
   "description": "Manage left and right tiling scratchpads with saved apps and customizable shortcuts",
   "kinds": ["bar-widget"],
